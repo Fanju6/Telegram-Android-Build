@@ -18,7 +18,7 @@ def replace_one(text, pattern, replacement, label):
     return text
 
 
-def prepare(root, api_id, api_hash, firebase, maps_key=""):
+def validate_config(api_id, api_hash, firebase, maps_key=""):
     if not re.fullmatch(r"[1-9][0-9]{0,9}", api_id) or int(api_id) > 2147483647 or api_id == "4":
         raise ValueError("TELEGRAM_API_ID must be your own positive Telegram application ID")
     if not re.fullmatch(r"[a-fA-F0-9]{32}", api_hash):
@@ -38,6 +38,11 @@ def prepare(root, api_id, api_hash, firebase, maps_key=""):
     if oauth and not re.fullmatch(r"[A-Za-z0-9_.-]+", oauth):
         raise ValueError("Invalid Firebase OAuth client ID")
 
+    return config, oauth
+
+
+def prepare(root, api_id, api_hash, firebase, maps_key=""):
+    config, oauth = validate_config(api_id, api_hash, firebase, maps_key)
     prefs = root / "gradle.properties"
     text = prefs.read_text()
     if re.findall(r"^APP_PACKAGE=([^\r\n]+)$", text, re.M) != [PACKAGE]:

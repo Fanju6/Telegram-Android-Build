@@ -4,14 +4,14 @@ Unofficial automated builds of the open-source [Telegram Android client](https:/
 
 This repository is not affiliated with or endorsed by Telegram. The build preserves the upstream Standalone application ID, name and launcher icons, but uses an independent signing certificate and application credentials. It is an unofficial build, not an official Telegram release.
 
-## 构建与发布
+## 构建与下载
 
-- **Stable**：每 6 小时检查上游 master 最近的版本更新提交（`update to X.Y.Z (CODE)`）。这是源码版本候选，不代表已在 Google Play 或官网正式发布；上游 GitHub Release/Tag 已长期未更新。
-- **Nightly**：每日检查 master HEAD；若与 Stable 相同则跳过自动构建。
-- 两个通道均可在 [Actions](https://github.com/Fanju6/Telegram-Android-Build/actions) 手动触发；同一源码的已发布版本自动跳过。
-- 官网 Standalone 构建目标：`:TMessagesProj_AppStandalone:assembleAfatStandalone`。仅在 Gradle/NDK 阶段编译 ARM64（`arm64-v8a`），仅产出一个 APK，不再构建 Universal。禁用 R8 混淆、代码压缩、优化和资源压缩，保留上游 Java/Kotlin 类名，便于 Xposed/LSPosed 模块 Hook。仍为非 Debug 构建。
-- 使用 Android 17（Standalone APK 模块的 compileSdk 37、默认 targetSdk 37）、Build Tools 37.0.0。核心库保留上游 compileSdk（当前为 36），因为 Android 17 SDK 的 android.jar 不再提供旧版 FingerprintManager，而核心库的指纹认证代码仍使用它。可手动选择 targetSdk 36（当前 APK 模块也使用 compileSdk 36）以兼容依赖反射的 Xposed 插件。Gradle 9.9.2/9.9.3 更新至 9.9.4（校验官方 SHA-256）；保留上游 AGP、JDK、NDK、CMake 与最低 API 23。升级 AndroidX Core 1.17.0、ExifInterface 1.4.2、Gson 2.13.2（仅替换对应旧版，避免覆盖未来上游新版本）。构建与最终签名分离，私钥不交给上游 Gradle。
-- Release 包含签名验证、SHA256、版本、构建 SHA、子模块 SHA、变更信息及对应源码和构建脚本。软件未经官方签名，不可覆盖同包名官方版或使用官方签名专属功能。官网 Standalone 版的最终包名为 `org.telegram.messenger.web`，不同于 Google Play 版的 `org.telegram.messenger`。
+在 [Actions](https://github.com/Fanju6/Telegram-Android-Build/actions/workflows/build.yml) 选择 **Run workflow**。默认使用 Stable、API 37，关闭发布。成功后从 Summary 下载签名的 `Telegram-*.apk`，保留 7 天。以 `unsigned-internal-` 开头的压缩包仅用于隔离签名，保留 1 天。
+
+- **Stable** 每 6 小时检查 master 最近的版本更新提交。**Nightly** 每天检查最新提交，定时任务跳过与 Stable 相同的源码。只有设置 `AUTO_RELEASE=true` 才启用定时发布。
+- 只编译 ARM64，关闭 R8 和资源裁剪，保持非 Debug。检查 ABI、关键 DEX 类名、包名、名称、目标 SDK、对齐与签名。包名为 `org.telegram.messenger.web`，自签名无法覆盖同包名官方版。
+- Standalone 默认 compileSdk / targetSdk 37，可手动选 36。核心库跟随上游 SDK 36，兼容旧指纹接口。使用 Build Tools 37.0.0，JDK、NDK、CMake、AGP 跟随上游。Gradle 和依赖的定向更新见 [optimize.py](scripts/optimize.py)。
+- Gradle 缓存依赖，ccache 复用 ARM64 原生编译结果，命中统计见 Summary。签名在独立任务中执行。所有 Actions 固定到完整提交 SHA，版本号见行尾注释。
 
 ## 首次配置
 

@@ -32,6 +32,9 @@ concurrency:
   group: telegram-build-${{ inputs.channel || (github.event.schedule == '30 2 * * *' && 'nightly' || 'stable') }}
   cancel-in-progress: false
 
+env:
+  BUILD_TOOLS: '37.0.0'
+
 jobs:
   resolve:
     if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (github.event_name == 'workflow_dispatch' || github.event_name == 'push' || vars.AUTO_RELEASE == 'true')
@@ -42,23 +45,18 @@ jobs:
       tag: ${{ steps.resolve.outputs.tag }}
       target_sdk: ${{ steps.resolve.outputs.target_sdk }}
       build: ${{ steps.resolve.outputs.build }}
-      publish: ${{ steps.mode.outputs.publish }}
+      publish: ${{ steps.resolve.outputs.publish }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Select mode
-        id: mode
-        env:
-          PUBLISH: ${{ github.event_name == 'schedule' || inputs.publish == true }}
-        run: echo "publish=$PUBLISH" >> "$GITHUB_OUTPUT"
       - name: Resolve upstream commit
         id: resolve
         env:
           GH_TOKEN: ${{ github.token }}
           TARGET_SDK: ${{ inputs.target_sdk || '37' }}
           CHANNEL: ${{ inputs.channel || (github.event.schedule == '30 2 * * *' && 'nightly' || 'stable') }}
-          PUBLISH: ${{ steps.mode.outputs.publish }}
+          PUBLISH: ${{ github.event_name == 'schedule' || inputs.publish == true }}
         run: bash scripts/resolve.sh
 
       - name: Preflight required credentials
@@ -71,42 +69,7 @@ jobs:
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: |
-          set -euo pipefail
-          for name in TELEGRAM_API_ID TELEGRAM_API_HASH GOOGLE_SERVICES_BASE64 KEYSTORE_BASE64 KEY_ALIAS STORE_PASSWORD KEY_PASSWORD; do
-            [[ -n "${!name}" ]] || { echo "::error::Missing required secret $name"; exit 1; }
-          done
-          python3 - <<'PY'
-          import base64, json, os, re, sys
-          if not re.fullmatch(r"[1-9][0-9]{0,9}", os.environ["TELEGRAM_API_ID"]) or int(os.environ["TELEGRAM_API_ID"]) > 2147483647 or os.environ["TELEGRAM_API_ID"] == "4":
-              sys.exit("TELEGRAM_API_ID must be your own positive application ID")
-          if not re.fullmatch(r"[0-9a-fA-F]{32}", os.environ["TELEGRAM_API_HASH"]):
-              sys.exit("TELEGRAM_API_HASH must contain 32 hexadecimal characters")
-          try:
-              config = json.loads(base64.b64decode(os.environ["GOOGLE_SERVICES_BASE64"], validate=True))
-              clients = [c for c in config["client"] if c["client_info"]["android_client_info"]["package_name"] == "org.telegram.messenger.web"]
-              if len(clients) != 1 or not clients[0]["api_key"][0]["current_key"]:
-                  raise ValueError()
-          except (ValueError, KeyError, TypeError, IndexError):
-              sys.exit("Invalid GOOGLE_SERVICES_BASE64 or missing Firebase client for org.telegram.messenger.web")
-          print("Telegram API and Firebase configuration format verified.")
-          PY
-          umask 077
-          temp=$(mktemp -d)
-          trap 'rm -rf "$temp"' EXIT
-          if ! printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$temp/release.keystore"; then
-            echo "::error::KEYSTORE_BASE64 is not valid Base64"
-            exit 1
-          fi
-          if ! keytool -list -keystore "$temp/release.keystore" -alias "$KEY_ALIAS" -storepass:env STORE_PASSWORD > "$temp/verification.txt" 2>&1; then
-            echo "::error::Signing keystore could not be opened; check KEYSTORE_BASE64, KEY_ALIAS and STORE_PASSWORD"
-            exit 1
-          fi
-          if ! grep -q PrivateKeyEntry "$temp/verification.txt"; then
-            echo "::error::KEY_ALIAS does not identify a private key entry"
-            exit 1
-          fi
-          echo "Signing keystore and alias verified."
+        run: bash scripts/preflight.sh
 
   build:
     needs: resolve
@@ -114,50 +77,48 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     outputs:
-      build_tools: '37.0.0'
+      transfer: ${{ steps.transfer.outputs.artifact-id }}
       version: ${{ steps.metadata.outputs.version }}
       code: ${{ steps.metadata.outputs.code }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Free runner disk space
-        run: |
-          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android/sdk/ndk /usr/local/share/boost
-          df -h
-
       - name: Checkout pinned upstream
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: TelegramMessenger/Telegram-Android
           ref: ${{ needs.resolve.outputs.sha }}
           path: upstream
           submodules: recursive
           persist-credentials: false
-          fetch-depth: 1
+          show-progress: false
 
       - name: Read build versions
         id: toolchain
-        run: python3 scripts/toolchain.py upstream/Dockerfile >> "$GITHUB_OUTPUT"
+        run: |
+          python3 scripts/toolchain.py upstream/Dockerfile >> "$GITHUB_OUTPUT"
+          echo "jni=$(git -C upstream rev-parse HEAD:TMessagesProj/jni)" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: ${{ steps.toolchain.outputs.java }}
-      - uses: android-actions/setup-android@v4
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
         with:
           packages: platform-tools
           log-accepted-android-sdk-licenses: false
       - name: Install Android 17 SDK, Build Tools and upstream native toolchain
         env:
           SDK: ${{ steps.toolchain.outputs.sdk }}
-          BUILD_TOOLS: ${{ steps.toolchain.outputs.build_tools }}
+          UPSTREAM_TOOLS: ${{ steps.toolchain.outputs.build_tools }}
           NDK: ${{ steps.toolchain.outputs.ndk }}
           CMAKE: ${{ steps.toolchain.outputs.cmake }}
         run: |
-          sdkmanager "platforms;android-$SDK" "build-tools;$BUILD_TOOLS" \
-            "platforms;android-37.0" "build-tools;37.0.0" "ndk;$NDK" "cmake;$CMAKE"
+          if [[ "$SDK" == 37 ]]; then SDK=37.0; fi
+          sdkmanager "platforms;android-$SDK" "build-tools;$UPSTREAM_TOOLS" \
+            "platforms;android-37.0" "build-tools;$BUILD_TOOLS" "ndk;$NDK" "cmake;$CMAKE"
 
       - name: Record upstream metadata
         id: metadata
@@ -183,7 +144,7 @@ jobs:
             echo "ABI: arm64-v8a"
             echo "R8 / resource shrinking: disabled"
             echo "targetSdk: $TARGET_SDK"
-            echo "Build Tools: 37.0.0"
+            echo "Build Tools: $BUILD_TOOLS"
             echo "Source: https://github.com/TelegramMessenger/Telegram-Android/commit/$SHA"
             echo "Recipe: https://github.com/$GITHUB_REPOSITORY/tree/$GITHUB_SHA"
           } > dist/build-info.txt
@@ -199,10 +160,24 @@ jobs:
           TARGET_SDK: ${{ needs.resolve.outputs.target_sdk }}
         run: |
           set -o pipefail
-          python3 scripts/optimize.py upstream --target-sdk "$TARGET_SDK" --build-tools 37.0.0 | tee dist/build-profile.txt
-          cat dist/build-profile.txt >> dist/build-info.txt
+          python3 scripts/optimize.py upstream --target-sdk "$TARGET_SDK" --build-tools "$BUILD_TOOLS" | tee -a dist/build-info.txt
 
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+
+      - name: Install native compiler cache
+        run: |
+          if ! command -v ccache >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends ccache
+          fi
+          ccache --version
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ccache
+          key: native-v1-${{ runner.os }}-${{ steps.toolchain.outputs.ndk }}-arm64-${{ steps.toolchain.outputs.jni }}
+          restore-keys: |
+            native-v1-${{ runner.os }}-${{ steps.toolchain.outputs.ndk }}-arm64-
 
       - name: Configure upstream app credentials
         env:
@@ -214,11 +189,17 @@ jobs:
 
       - name: Build unsigned standalone APK
         working-directory: upstream
+        env:
+          CMAKE_C_COMPILER_LAUNCHER: ccache
+          CMAKE_CXX_COMPILER_LAUNCHER: ccache
+          CCACHE_COMPILERCHECK: content
+          CCACHE_MAXSIZE: 2G
         run: |
-          bash ./gradlew :TMessagesProj:compileStandaloneJavaWithJavac \
-            :TMessagesProj_AppStandalone:compileAfatStandaloneJavaWithJavac \
-            :TMessagesProj_AppStandalone:assembleAfatStandalone \
+          export CCACHE_DIR="$HOME/.cache/ccache"
+          ccache --zero-stats
+          bash ./gradlew :TMessagesProj_AppStandalone:assembleAfatStandalone \
             --no-daemon --no-build-cache --max-workers=2 --stacktrace
+          ccache --show-stats | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Verify ARM64 and original DEX class names
         run: |
@@ -230,10 +211,11 @@ jobs:
           fi
           python3 scripts/package-apks.py "${apks[0]}" dist
 
-      - name: Upload intermediate APKs and metadata
-        uses: actions/upload-artifact@v4
+      - name: Transfer unsigned APK to isolated signer
+        id: transfer
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: intermediate-${{ needs.resolve.outputs.tag }}
+          name: unsigned-internal-${{ github.run_id }}-${{ github.run_attempt }}
           path: dist/
           retention-days: 1
           compression-level: 0
@@ -245,21 +227,20 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: '17'
-      - uses: android-actions/setup-android@v4
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
         with:
           packages: platform-tools
           log-accepted-android-sdk-licenses: false
       - name: Install signing tools
-        env:
-          BUILD_TOOLS: ${{ needs.build.outputs.build_tools }}
         run: sdkmanager "build-tools;$BUILD_TOOLS"
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: intermediate-${{ needs.resolve.outputs.tag }}
+          artifact-ids: ${{ needs.build.outputs.transfer }}
+          merge-multiple: true
           path: dist
       - name: Sign and verify ARM64 APK
         env:
@@ -270,7 +251,6 @@ jobs:
           VERSION: ${{ needs.build.outputs.version }}
           CHANNEL: ${{ needs.resolve.outputs.channel }}
           SHA: ${{ needs.resolve.outputs.sha }}
-          BUILD_TOOLS: ${{ needs.build.outputs.build_tools }}
           TARGET_SDK: ${{ needs.resolve.outputs.target_sdk }}
         run: |
           set -euo pipefail
@@ -282,7 +262,7 @@ jobs:
           trap 'rm -rf "$tmp"' EXIT
           printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$tmp/release.keystore"
           tools="$ANDROID_HOME/build-tools/$BUILD_TOOLS"
-          file="Telegram-$VERSION-$CHANNEL-${SHA:0:12}-sdk$TARGET_SDK-arm64-unobfuscated-unofficial.apk"
+          file="Telegram-$VERSION-$CHANNEL-arm64-sdk$TARGET_SDK-unofficial.apk"
           "$tools/zipalign" -P 16 -f 4 "dist/arm64.apk" "$tmp/aligned.apk"
           "$tools/apksigner" sign --ks "$tmp/release.keystore" --ks-key-alias "$KEY_ALIAS" \
             --ks-pass env:STORE_PASSWORD --key-pass env:KEY_PASSWORD \
@@ -296,7 +276,24 @@ jobs:
           grep -Ex "native-code: 'arm64-v8a'[[:space:]]*" "$tmp/badging.txt"
           rm -f "dist/arm64.apk" "$tmp/aligned.apk" "dist/$file.idsig"
           (cd dist && sha256sum -- * > SHA256SUMS.txt)
-      - uses: actions/upload-artifact@v4
+      - name: Upload installable APK
+        if: needs.resolve.outputs.publish != 'true'
+        id: apk
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: dist/*.apk
+          archive: false
+          if-no-files-found: error
+          retention-days: 7
+      - name: Show verified download
+        if: steps.apk.outcome == 'success'
+        env:
+          URL: ${{ steps.apk.outputs.artifact-url }}
+        run: |
+          echo "### [Download signed ARM64 APK]($URL)" >> "$GITHUB_STEP_SUMMARY"
+          cat dist/build-info.txt dist/SHA256SUMS.txt | sed 's/^/    /' >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: needs.resolve.outputs.publish == 'true'
         with:
           name: signed-${{ needs.resolve.outputs.tag }}
           path: dist/
@@ -311,7 +308,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: signed-${{ needs.resolve.outputs.tag }}
           path: dist

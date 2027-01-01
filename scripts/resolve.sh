@@ -19,6 +19,7 @@ fi
 [[ "$TARGET_SDK" == 36 || "$TARGET_SDK" == 37 ]] || exit 1
 tag="$channel-${sha:0:12}-sdk$TARGET_SDK-arm64"
 {
+    echo "publish=$PUBLISH"
     echo "sha=$sha"
     echo "tag=$tag"
     echo "channel=$channel"
