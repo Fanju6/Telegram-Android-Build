@@ -12,6 +12,11 @@ on:
         type: choice
         options: [stable, nightly]
         default: stable
+      target_sdk:
+        description: Target SDK (36 is the Xposed compatibility fallback)
+        type: choice
+        options: ['37', '36']
+        default: '37'
       publish:
         description: Publish GitHub Release (otherwise signed test artifacts only)
         type: boolean
@@ -35,6 +40,7 @@ jobs:
       sha: ${{ steps.resolve.outputs.sha }}
       channel: ${{ steps.resolve.outputs.channel }}
       tag: ${{ steps.resolve.outputs.tag }}
+      target_sdk: ${{ steps.resolve.outputs.target_sdk }}
       build: ${{ steps.resolve.outputs.build }}
       publish: ${{ steps.mode.outputs.publish }}
     steps:
@@ -50,6 +56,7 @@ jobs:
         id: resolve
         env:
           GH_TOKEN: ${{ github.token }}
+          TARGET_SDK: ${{ inputs.target_sdk || '37' }}
           CHANNEL: ${{ inputs.channel || (github.event.schedule == '30 2 * * *' && 'nightly' || 'stable') }}
           PUBLISH: ${{ steps.mode.outputs.publish }}
         run: bash scripts/resolve.sh
@@ -107,7 +114,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     outputs:
-      build_tools: ${{ steps.toolchain.outputs.build_tools }}
+      build_tools: '37.0.0'
       version: ${{ steps.metadata.outputs.version }}
       code: ${{ steps.metadata.outputs.code }}
     steps:
@@ -138,25 +145,26 @@ jobs:
         with:
           distribution: temurin
           java-version: ${{ steps.toolchain.outputs.java }}
-      - uses: android-actions/setup-android@v3
+      - uses: android-actions/setup-android@v4
         with:
           packages: platform-tools
           log-accepted-android-sdk-licenses: false
-      - name: Install upstream SDK, NDK and CMake
+      - name: Install Android 17 SDK, Build Tools and upstream native toolchain
         env:
           SDK: ${{ steps.toolchain.outputs.sdk }}
           BUILD_TOOLS: ${{ steps.toolchain.outputs.build_tools }}
           NDK: ${{ steps.toolchain.outputs.ndk }}
           CMAKE: ${{ steps.toolchain.outputs.cmake }}
         run: |
-          sdkmanager "platforms;android-$SDK" "build-tools;$BUILD_TOOLS" "ndk;$NDK" "cmake;$CMAKE"
-      - uses: gradle/actions/setup-gradle@v4
+          sdkmanager "platforms;android-$SDK" "build-tools;$BUILD_TOOLS" \
+            "platforms;android-37.0" "build-tools;37.0.0" "ndk;$NDK" "cmake;$CMAKE"
 
       - name: Record upstream metadata
         id: metadata
         env:
           CHANNEL: ${{ needs.resolve.outputs.channel }}
           SHA: ${{ needs.resolve.outputs.sha }}
+          TARGET_SDK: ${{ needs.resolve.outputs.target_sdk }}
         run: |
           set -euo pipefail
           version=$(sed -n 's/^APP_VERSION_NAME=//p' upstream/gradle.properties)
@@ -172,6 +180,11 @@ jobs:
             echo "Upstream commit: $SHA"
             echo "Build recipe commit: $GITHUB_SHA"
             echo "Package: org.telegram.messenger.web"
+            echo "ABI: arm64-v8a"
+            echo "R8 / resource shrinking: disabled"
+            echo "compileSdk: 37"
+            echo "targetSdk: $TARGET_SDK"
+            echo "Build Tools: 37.0.0"
             echo "Source: https://github.com/TelegramMessenger/Telegram-Android/commit/$SHA"
             echo "Recipe: https://github.com/$GITHUB_REPOSITORY/tree/$GITHUB_SHA"
           } > dist/build-info.txt
@@ -181,6 +194,15 @@ jobs:
       - name: Archive corresponding upstream source and build recipe
         if: needs.resolve.outputs.publish == 'true'
         run: bash scripts/pack-source.sh "$GITHUB_WORKSPACE" "$GITHUB_WORKSPACE/upstream" "$GITHUB_WORKSPACE/dist"
+
+      - name: Apply ARM64 / no-obfuscation build profile
+        env:
+          TARGET_SDK: ${{ needs.resolve.outputs.target_sdk }}
+        run: |
+          set -o pipefail
+          python3 scripts/optimize.py upstream --target-sdk "$TARGET_SDK" --build-tools 37.0.0 | tee dist/build-profile.txt
+
+      - uses: gradle/actions/setup-gradle@v4
 
       - name: Configure upstream app credentials
         env:
@@ -196,7 +218,7 @@ jobs:
           bash ./gradlew :TMessagesProj_AppStandalone:assembleAfatStandalone \
             --no-daemon --no-build-cache --max-workers=2 --stacktrace
 
-      - name: Collect and prepare both variants
+      - name: Verify ARM64 and original DEX class names
         run: |
           mapfile -t apks < <(find upstream/TMessagesProj_AppStandalone/build/outputs/apk -type f -name '*.apk' | sort)
           if [[ "${#apks[@]}" != 1 ]]; then
@@ -225,7 +247,7 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - uses: android-actions/setup-android@v3
+      - uses: android-actions/setup-android@v4
         with:
           packages: platform-tools
           log-accepted-android-sdk-licenses: false
@@ -237,7 +259,7 @@ jobs:
         with:
           name: intermediate-${{ needs.resolve.outputs.tag }}
           path: dist
-      - name: Sign and verify APKs
+      - name: Sign and verify ARM64 APK
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
@@ -247,6 +269,7 @@ jobs:
           CHANNEL: ${{ needs.resolve.outputs.channel }}
           SHA: ${{ needs.resolve.outputs.sha }}
           BUILD_TOOLS: ${{ needs.build.outputs.build_tools }}
+          TARGET_SDK: ${{ needs.resolve.outputs.target_sdk }}
         run: |
           set -euo pipefail
           for name in KEYSTORE_BASE64 KEY_ALIAS KEY_PASSWORD STORE_PASSWORD; do
@@ -257,21 +280,19 @@ jobs:
           trap 'rm -rf "$tmp"' EXIT
           printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$tmp/release.keystore"
           tools="$ANDROID_HOME/build-tools/$BUILD_TOOLS"
-          for abi in universal arm64; do
-            file="Telegram-$VERSION-$CHANNEL-${SHA:0:12}-$abi-unofficial.apk"
-            "$tools/zipalign" -P 16 -f 4 "dist/$abi.apk" "$tmp/aligned.apk"
-            "$tools/apksigner" sign --ks "$tmp/release.keystore" --ks-key-alias "$KEY_ALIAS" \
-              --ks-pass env:STORE_PASSWORD --key-pass env:KEY_PASSWORD \
-              --out "dist/$file" "$tmp/aligned.apk"
-            "$tools/apksigner" verify --verbose --print-certs "dist/$file" > "dist/$abi-signature.txt"
-            "$tools/zipalign" -c -P 16 4 "dist/$file"
-            "$tools/aapt" dump badging "dist/$file" > "$tmp/badging.txt"
-            grep -F "package: name='org.telegram.messenger.web'" "$tmp/badging.txt"
-            grep -F "application-label:'Telegram'" "$tmp/badging.txt"
-            rm -f "dist/$abi.apk" "$tmp/aligned.apk" "dist/$file.idsig"
-          done
-          diff <(grep 'certificate SHA-256 digest:' dist/universal-signature.txt) \
-               <(grep 'certificate SHA-256 digest:' dist/arm64-signature.txt)
+          file="Telegram-$VERSION-$CHANNEL-${SHA:0:12}-sdk$TARGET_SDK-arm64-unobfuscated-unofficial.apk"
+          "$tools/zipalign" -P 16 -f 4 "dist/arm64.apk" "$tmp/aligned.apk"
+          "$tools/apksigner" sign --ks "$tmp/release.keystore" --ks-key-alias "$KEY_ALIAS" \
+            --ks-pass env:STORE_PASSWORD --key-pass env:KEY_PASSWORD \
+            --out "dist/$file" "$tmp/aligned.apk"
+          "$tools/apksigner" verify --verbose --print-certs "dist/$file" > "dist/arm64-signature.txt"
+          "$tools/zipalign" -c -P 16 4 "dist/$file"
+          "$tools/aapt" dump badging "dist/$file" > "$tmp/badging.txt"
+          grep -F "package: name='org.telegram.messenger.web'" "$tmp/badging.txt"
+          grep -F "application-label:'Telegram'" "$tmp/badging.txt"
+          grep -Fx "targetSdkVersion:'$TARGET_SDK'" "$tmp/badging.txt"
+          grep -Ex "native-code: 'arm64-v8a'[[:space:]]*" "$tmp/badging.txt"
+          rm -f "dist/arm64.apk" "$tmp/aligned.apk" "dist/$file.idsig"
           (cd dist && sha256sum -- * > SHA256SUMS.txt)
       - uses: actions/upload-artifact@v4
         with:
@@ -313,8 +334,7 @@ jobs:
             cat dist/upstream-changelog.txt
             echo
             echo '### Downloads'
-            echo '- arm64: ARM64-only APK'
-            echo '- universal: all four ABIs'
+            echo '- ARM64-only APK, with original class names (R8 disabled)'
             echo '- SHA256SUMS.txt: asset checksums'
             echo '- upstream-source.tar.gz.part-*: upstream source including submodules'
             echo '- build-recipe.tar.gz: exact build scripts (client configuration is supplied separately)'

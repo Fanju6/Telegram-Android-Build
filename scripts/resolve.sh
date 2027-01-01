@@ -16,11 +16,13 @@ else
     sha="$head"
 fi
 [[ "$sha" =~ ^[a-f0-9]{40}$ ]] || { echo "::error::Invalid upstream SHA"; exit 1; }
-tag="$channel-${sha:0:12}"
+[[ "$TARGET_SDK" == 36 || "$TARGET_SDK" == 37 ]] || exit 1
+tag="$channel-${sha:0:12}-sdk$TARGET_SDK-arm64"
 {
     echo "sha=$sha"
     echo "tag=$tag"
     echo "channel=$channel"
+    echo "target_sdk=$TARGET_SDK"
 } >> "$GITHUB_OUTPUT"
 if [[ "$PUBLISH" == true ]]; then
     # A 404 means absent; other API errors must not silently create duplicate releases.
