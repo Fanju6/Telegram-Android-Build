@@ -1,0 +1,7 @@
+/upstream/
+/dist/
+*.keystore
+*.jks
+google-services.json
+.env
+__pycache__/

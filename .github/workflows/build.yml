@@ -1,0 +1,275 @@
+name: Build Telegram Android
+
+on:
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: Source channel
+        type: choice
+        options: [stable, nightly]
+        default: stable
+      publish:
+        description: Publish GitHub Release (otherwise signed test artifacts only)
+        type: boolean
+        default: false
+  schedule:
+    - cron: '0 */6 * * *'
+    - cron: '30 2 * * *'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: telegram-build-${{ inputs.channel || (github.event.schedule == '30 2 * * *' && 'nightly' || 'stable') }}
+  cancel-in-progress: false
+
+jobs:
+  resolve:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (github.event_name == 'workflow_dispatch' || vars.AUTO_RELEASE == 'true')
+    runs-on: ubuntu-24.04
+    outputs:
+      sha: ${{ steps.resolve.outputs.sha }}
+      channel: ${{ steps.resolve.outputs.channel }}
+      tag: ${{ steps.resolve.outputs.tag }}
+      build: ${{ steps.resolve.outputs.build }}
+      publish: ${{ steps.mode.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Select mode
+        id: mode
+        env:
+          PUBLISH: ${{ github.event_name == 'schedule' || inputs.publish }}
+        run: echo "publish=$PUBLISH" >> "$GITHUB_OUTPUT"
+      - name: Resolve upstream commit
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CHANNEL: ${{ inputs.channel || (github.event.schedule == '30 2 * * *' && 'nightly' || 'stable') }}
+          PUBLISH: ${{ steps.mode.outputs.publish }}
+        run: bash scripts/resolve.sh
+
+  build:
+    needs: resolve
+    if: needs.resolve.outputs.build == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    outputs:
+      build_tools: ${{ steps.toolchain.outputs.build_tools }}
+      version: ${{ steps.metadata.outputs.version }}
+      code: ${{ steps.metadata.outputs.code }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Free runner disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android/sdk/ndk /usr/local/share/boost
+          df -h
+
+      - name: Checkout pinned upstream
+        uses: actions/checkout@v4
+        with:
+          repository: TelegramMessenger/Telegram-Android
+          ref: ${{ needs.resolve.outputs.sha }}
+          path: upstream
+          submodules: recursive
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Read build versions
+        id: toolchain
+        run: python3 scripts/toolchain.py upstream/Dockerfile >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ steps.toolchain.outputs.java }}
+      - uses: android-actions/setup-android@v3
+      - name: Install upstream SDK, NDK and CMake
+        env:
+          SDK: ${{ steps.toolchain.outputs.sdk }}
+          BUILD_TOOLS: ${{ steps.toolchain.outputs.build_tools }}
+          NDK: ${{ steps.toolchain.outputs.ndk }}
+          CMAKE: ${{ steps.toolchain.outputs.cmake }}
+        run: |
+          sdkmanager "platforms;android-$SDK" "build-tools;$BUILD_TOOLS" "ndk;$NDK" "cmake;$CMAKE"
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Record upstream metadata
+        id: metadata
+        env:
+          CHANNEL: ${{ needs.resolve.outputs.channel }}
+          SHA: ${{ needs.resolve.outputs.sha }}
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^APP_VERSION_NAME=//p' upstream/gradle.properties)
+          code=$(sed -n 's/^APP_VERSION_CODE=//p' upstream/gradle.properties)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.-]+)?$ ]]
+          [[ "$code" =~ ^[0-9]+$ ]]
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          mkdir -p dist
+          {
+            echo "Upstream version: $version ($code)"
+            echo "Channel: $CHANNEL"
+            echo "Upstream commit: $SHA"
+            echo "Build recipe commit: $GITHUB_SHA"
+            echo "Package: io.github.fanju6.telegrambuild.web"
+            echo "Source: https://github.com/TelegramMessenger/Telegram-Android/commit/$SHA"
+            echo "Recipe: https://github.com/$GITHUB_REPOSITORY/tree/$GITHUB_SHA"
+          } > dist/build-info.txt
+          git -C upstream log -1 --format='%s%n%b' > dist/upstream-changelog.txt
+          git -C upstream submodule status --recursive > dist/submodules.txt
+
+      - name: Archive corresponding upstream source and build recipe
+        if: needs.resolve.outputs.publish == 'true'
+        run: bash scripts/pack-source.sh "$GITHUB_WORKSPACE" "$GITHUB_WORKSPACE/upstream" "$GITHUB_WORKSPACE/dist"
+
+      - name: Configure independent app
+        env:
+          TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
+          TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
+          GOOGLE_SERVICES_BASE64: ${{ secrets.GOOGLE_SERVICES_BASE64 }}
+          MAPS_API_KEY: ${{ secrets.MAPS_API_KEY }}
+        run: python3 scripts/prepare.py upstream
+
+      - name: Build unsigned standalone APK
+        working-directory: upstream
+        run: |
+          bash ./gradlew :TMessagesProj_AppStandalone:assembleAfatStandalone \
+            --no-daemon --no-build-cache --max-workers=2 --stacktrace
+
+      - name: Collect and prepare both variants
+        run: |
+          mapfile -t apks < <(find upstream/TMessagesProj_AppStandalone/build/outputs/apk -type f -name '*.apk' | sort)
+          if [[ "${#apks[@]}" != 1 ]]; then
+            printf 'Expected one APK, got %s\n' "${#apks[@]}" >&2
+            printf '%s\n' "${apks[@]}" >&2
+            exit 1
+          fi
+          python3 scripts/package-apks.py "${apks[0]}" dist
+
+      - name: Upload intermediate APKs and metadata
+        uses: actions/upload-artifact@v4
+        with:
+          name: intermediate-${{ needs.resolve.outputs.tag }}
+          path: dist/
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+
+  sign:
+    needs: [resolve, build]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+      - name: Install signing tools
+        env:
+          BUILD_TOOLS: ${{ needs.build.outputs.build_tools }}
+        run: sdkmanager "build-tools;$BUILD_TOOLS"
+      - uses: actions/download-artifact@v4
+        with:
+          name: intermediate-${{ needs.resolve.outputs.tag }}
+          path: dist
+      - name: Sign and verify APKs
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          VERSION: ${{ needs.build.outputs.version }}
+          CHANNEL: ${{ needs.resolve.outputs.channel }}
+          SHA: ${{ needs.resolve.outputs.sha }}
+          BUILD_TOOLS: ${{ needs.build.outputs.build_tools }}
+        run: |
+          set -euo pipefail
+          for name in KEYSTORE_BASE64 KEY_ALIAS KEY_PASSWORD STORE_PASSWORD; do
+            [[ -n "${!name}" ]] || { echo "::error::Missing signing secret $name"; exit 1; }
+          done
+          umask 077
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$tmp/release.keystore"
+          tools="$ANDROID_HOME/build-tools/$BUILD_TOOLS"
+          for abi in universal arm64; do
+            file="TG-Build-$VERSION-$CHANNEL-${SHA:0:12}-$abi.apk"
+            "$tools/zipalign" -P 16 -f 4 "dist/$abi.apk" "$tmp/aligned.apk"
+            "$tools/apksigner" sign --ks "$tmp/release.keystore" --ks-key-alias "$KEY_ALIAS" \
+              --ks-pass env:STORE_PASSWORD --key-pass env:KEY_PASSWORD \
+              --out "dist/$file" "$tmp/aligned.apk"
+            "$tools/apksigner" verify --verbose --print-certs "dist/$file" > "dist/$abi-signature.txt"
+            "$tools/zipalign" -c -P 16 4 "dist/$file"
+            "$tools/aapt" dump badging "dist/$file" > "$tmp/badging.txt"
+            grep -F "package: name='io.github.fanju6.telegrambuild.web'" "$tmp/badging.txt"
+            grep -F "application-label:'TG Build (Unofficial)'" "$tmp/badging.txt"
+            rm -f "dist/$abi.apk" "$tmp/aligned.apk" "dist/$file.idsig"
+          done
+          diff <(grep 'certificate SHA-256 digest:' dist/universal-signature.txt) \
+               <(grep 'certificate SHA-256 digest:' dist/arm64-signature.txt)
+          (cd dist && sha256sum -- * > SHA256SUMS.txt)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: signed-${{ needs.resolve.outputs.tag }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+  release:
+    needs: [resolve, build, sign]
+    if: needs.resolve.outputs.publish == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: signed-${{ needs.resolve.outputs.tag }}
+          path: dist
+      - name: Publish completed release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.resolve.outputs.tag }}
+          SHA: ${{ needs.resolve.outputs.sha }}
+          VERSION: ${{ needs.build.outputs.version }}
+          CODE: ${{ needs.build.outputs.code }}
+          CHANNEL: ${{ needs.resolve.outputs.channel }}
+        run: |
+          set -euo pipefail
+          (cd dist && sha256sum --check SHA256SUMS.txt)
+          title="TG Build $VERSION ($CODE) · $CHANNEL"
+          {
+            echo "Unofficial build; not affiliated with Telegram."
+            echo
+            cat dist/build-info.txt
+            echo
+            echo '### Upstream commit'
+            cat dist/upstream-changelog.txt
+            echo
+            echo '### Downloads'
+            echo '- arm64: ARM64-only APK'
+            echo '- universal: all four ABIs'
+            echo '- SHA256SUMS.txt: asset checksums'
+            echo '- upstream-source.tar.gz.part-*: upstream source including submodules'
+            echo '- build-recipe.tar.gz: exact build scripts (client configuration is supplied separately)'
+          } > release-notes.md
+          if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+              --title "$title" --notes-file release-notes.md --draft
+          fi
+          [[ "$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq '.isDraft')" == true ]]
+          gh release upload "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --clobber
+          if [[ "$CHANNEL" == nightly ]]; then
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease --latest=false
+          else
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+          fi
