@@ -59,7 +59,7 @@ PKCS12 的密钥密码通常与存储密码一致。长期保留同一个证书�
 
 ### 5. 验证与开启发布
 
-先在 Actions → **Build Telegram Android** → Run workflow 选择 stable，关闭 publish，完成一次构建和签名验证。GitHub Actions artifacts 中的测试 APK 不等于正式 Release。
+先在 Actions → **Build Telegram Android** → Run workflow 选择 stable，关闭 publish，完成一次构建和签名验证。也可向 main 分支提交对 `.github/build-request` 的修改，触发一次 Stable 测试构建（不发布 Release）；其他普通提交不会触发完整编译。GitHub Actions artifacts 中的测试 APK 不等于正式 Release。
 确认可正常安装、登录、发送消息、接收通知、启动和切换网络。保留上游商标及图标的构建用于个人验证；公开分发前请确认拥有所需商标和图标使用许可，并明确标明非官方构建。公开仓库的 Actions artifacts 也可能被其他用户下载，自用建议使用私有仓库。若具备相应许可并已完成测试，再手动触发并选择 publish。
 最后在 Settings → Secrets and variables → Actions → Variables 创建 `AUTO_RELEASE` = `true`，开启无人值守定时发布。默认不自动发布，避免未配置或未经测试时发布 APK。
 
