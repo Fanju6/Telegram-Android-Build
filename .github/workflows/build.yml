@@ -54,6 +54,53 @@ jobs:
           PUBLISH: ${{ steps.mode.outputs.publish }}
         run: bash scripts/resolve.sh
 
+      - name: Preflight required credentials
+        if: steps.resolve.outputs.build == 'true'
+        env:
+          TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
+          TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
+          GOOGLE_SERVICES_BASE64: ${{ secrets.GOOGLE_SERVICES_BASE64 }}
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          for name in TELEGRAM_API_ID TELEGRAM_API_HASH GOOGLE_SERVICES_BASE64 KEYSTORE_BASE64 KEY_ALIAS STORE_PASSWORD KEY_PASSWORD; do
+            [[ -n "${!name}" ]] || { echo "::error::Missing required secret $name"; exit 1; }
+          done
+          python3 - <<'PY'
+          import base64, json, os, re, sys
+          if not re.fullmatch(r"[1-9][0-9]{0,9}", os.environ["TELEGRAM_API_ID"]) or int(os.environ["TELEGRAM_API_ID"]) > 2147483647 or os.environ["TELEGRAM_API_ID"] == "4":
+              sys.exit("TELEGRAM_API_ID must be your own positive application ID")
+          if not re.fullmatch(r"[0-9a-fA-F]{32}", os.environ["TELEGRAM_API_HASH"]):
+              sys.exit("TELEGRAM_API_HASH must contain 32 hexadecimal characters")
+          try:
+              config = json.loads(base64.b64decode(os.environ["GOOGLE_SERVICES_BASE64"], validate=True))
+              clients = [c for c in config["client"] if c["client_info"]["android_client_info"]["package_name"] == "org.telegram.messenger.web"]
+              if len(clients) != 1 or not clients[0]["api_key"][0]["current_key"]:
+                  raise ValueError()
+          except (ValueError, KeyError, TypeError, IndexError):
+              sys.exit("Invalid GOOGLE_SERVICES_BASE64 or missing Firebase client for org.telegram.messenger.web")
+          print("Telegram API and Firebase configuration format verified.")
+          PY
+          umask 077
+          temp=$(mktemp -d)
+          trap 'rm -rf "$temp"' EXIT
+          if ! printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$temp/release.keystore"; then
+            echo "::error::KEYSTORE_BASE64 is not valid Base64"
+            exit 1
+          fi
+          if ! keytool -list -keystore "$temp/release.keystore" -alias "$KEY_ALIAS" -storepass:env STORE_PASSWORD > "$temp/verification.txt" 2>&1; then
+            echo "::error::Signing keystore could not be opened; check KEYSTORE_BASE64, KEY_ALIAS and STORE_PASSWORD"
+            exit 1
+          fi
+          if ! grep -q PrivateKeyEntry "$temp/verification.txt"; then
+            echo "::error::KEY_ALIAS does not identify a private key entry"
+            exit 1
+          fi
+          echo "Signing keystore and alias verified."
+
   build:
     needs: resolve
     if: needs.resolve.outputs.build == 'true'
@@ -92,6 +139,9 @@ jobs:
           distribution: temurin
           java-version: ${{ steps.toolchain.outputs.java }}
       - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+          log-accepted-android-sdk-licenses: false
       - name: Install upstream SDK, NDK and CMake
         env:
           SDK: ${{ steps.toolchain.outputs.sdk }}
@@ -176,6 +226,9 @@ jobs:
           distribution: temurin
           java-version: '17'
       - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+          log-accepted-android-sdk-licenses: false
       - name: Install signing tools
         env:
           BUILD_TOOLS: ${{ needs.build.outputs.build_tools }}
