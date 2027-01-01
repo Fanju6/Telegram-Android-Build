@@ -29,7 +29,13 @@ def optimize(root, target_sdk=37, build_tools="37.0.0"):
         sdk = re.findall(r"^\s*compileSdk\s+(\d+)\s*$", text, re.M)
         if len(sdk) != 1 or int(sdk[0]) > 37:
             raise ValueError(f"Review changed compileSdk in {path.name}")
-        text = replace_one(text, r"(?m)(?<=compileSdk )\d+\b", "37", "compileSdk")
+        # Android 17 removed FingerprintManager from android.jar. The core
+        # library still directly uses it for legacy biometric authentication.
+        # Preserve its upstream compile SDK; only raise the APK module's SDK.
+        compile_sdk = int(sdk[0]) if path == core else max(int(sdk[0]), target_sdk)
+        if path == app:
+            text = replace_one(text, r"(?m)(?<=compileSdk )\d+\b", str(compile_sdk), "compileSdk")
+        print(f"{path.parent.name}: compileSdk={compile_sdk}")
         text = replace_one(text, r"(?<=buildToolsVersion ')[0-9.]+(?=')", build_tools, "Build Tools")
         for dependency, old, new in DEPENDENCIES:
             previous = f"{dependency}:{old}"
@@ -61,7 +67,7 @@ def optimize(root, target_sdk=37, build_tools="37.0.0"):
         text = text.rstrip() + f"\ndistributionSha256Sum={GRADLE_SHA256}\n"
         wrapper.write_text(text)
         print(f"Gradle {match[1]} -> {GRADLE_VERSION} (SHA-256 pinned)")
-    print(f"ARM64 only, R8 disabled, compileSdk=37, targetSdk={target_sdk}, buildTools={build_tools}")
+    print(f"ARM64 only, R8 disabled, targetSdk={target_sdk}, buildTools={build_tools}")
 
 
 if __name__ == "__main__":

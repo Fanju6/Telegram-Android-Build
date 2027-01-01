@@ -10,7 +10,7 @@ This repository is not affiliated with or endorsed by Telegram. The build preser
 - **Nightly**：每日检查 master HEAD；若与 Stable 相同则跳过自动构建。
 - 两个通道均可在 [Actions](https://github.com/Fanju6/Telegram-Android-Build/actions) 手动触发；同一源码的已发布版本自动跳过。
 - 官网 Standalone 构建目标：`:TMessagesProj_AppStandalone:assembleAfatStandalone`。仅在 Gradle/NDK 阶段编译 ARM64（`arm64-v8a`），仅产出一个 APK，不再构建 Universal。禁用 R8 混淆、代码压缩、优化和资源压缩，保留上游 Java/Kotlin 类名，便于 Xposed/LSPosed 模块 Hook。仍为非 Debug 构建。
-- 使用 Android 17（compileSdk 37、默认 targetSdk 37）、Build Tools 37.0.0；可手动选择 targetSdk 36 以兼容依赖反射的 Xposed 插件。Gradle 9.9.2/9.9.3 更新至 9.9.4（校验官方 SHA-256）；保留上游 AGP、JDK、NDK、CMake 与最低 API 23。升级 AndroidX Core 1.17.0、ExifInterface 1.4.2、Gson 2.13.2（仅替换对应旧版，避免覆盖未来上游新版本）。构建与最终签名分离，私钥不交给上游 Gradle。
+- 使用 Android 17（Standalone APK 模块的 compileSdk 37、默认 targetSdk 37）、Build Tools 37.0.0。核心库保留上游 compileSdk（当前为 36），因为 Android 17 SDK 的 android.jar 不再提供旧版 FingerprintManager，而核心库的指纹认证代码仍使用它。可手动选择 targetSdk 36（当前 APK 模块也使用 compileSdk 36）以兼容依赖反射的 Xposed 插件。Gradle 9.9.2/9.9.3 更新至 9.9.4（校验官方 SHA-256）；保留上游 AGP、JDK、NDK、CMake 与最低 API 23。升级 AndroidX Core 1.17.0、ExifInterface 1.4.2、Gson 2.13.2（仅替换对应旧版，避免覆盖未来上游新版本）。构建与最终签名分离，私钥不交给上游 Gradle。
 - Release 包含签名验证、SHA256、版本、构建 SHA、子模块 SHA、变更信息及对应源码和构建脚本。软件未经官方签名，不可覆盖同包名官方版或使用官方签名专属功能。官网 Standalone 版的最终包名为 `org.telegram.messenger.web`，不同于 Google Play 版的 `org.telegram.messenger`。
 
 ## 首次配置

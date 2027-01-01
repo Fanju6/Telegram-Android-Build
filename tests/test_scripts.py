@@ -109,12 +109,13 @@ android {
 }""")
                 wrapper.write_text("distributionUrl=https\\://services.gradle.org/distributions/gradle-9.9.2-bin.zip\n")
                 optimize(root, target)
-                self.assertIn("compileSdk 37", core.read_text())
+                self.assertIn("compileSdk 36", core.read_text())
+                self.assertNotIn("compileSdk 37", core.read_text())
                 self.assertIn('abiFilters "arm64-v8a"', core.read_text())
                 self.assertIn("core:1.17.0", core.read_text())
                 self.assertIn("exifinterface:1.4.2", core.read_text())
                 self.assertIn("gson:2.13.2", core.read_text())
-                for expected in ("compileSdk 37", f"targetSdk {target}", "minifyEnabled false",
+                for expected in (f"compileSdk {target}", f"targetSdk {target}", "minifyEnabled false",
                                  "shrinkResources false", 'abiFilters "arm64-v8a"',
                                  'applicationIdSuffix ".web"', "debuggable false"):
                     self.assertIn(expected, app.read_text())
