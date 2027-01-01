@@ -45,14 +45,17 @@ class ScriptsTest(unittest.TestCase):
                 "api_key": [{"current_key": "fake-key"}]
             }]}).encode()).decode()
             prepare(root, "123456", "a" * 32, firebase)
-            self.assertIn(PACKAGE, (root / "gradle.properties").read_text())
+            self.assertEqual(PACKAGE, "org.telegram.messenger")
+            self.assertEqual(APP_ID, "org.telegram.messenger.web")
+            self.assertEqual((root / "gradle.properties").read_text(), files["gradle.properties"])
             self.assertIn("signingConfig null", (root / "TMessagesProj_AppStandalone/build.gradle").read_text())
             text = (root / "TMessagesProj/src/main/java/org/telegram/messenger/BuildVars.java").read_text()
             self.assertIn("SUPPORTS_PASSKEYS = false", text)
             self.assertIn("CHECK_UPDATES = false", text)
             self.assertIn("APP_ID = 123456", text)
-            self.assertIn("TG Build (Unofficial)", (root / "TMessagesProj/config/release/AndroidManifest_standalone.xml").read_text())
-            self.assertTrue((root / "TMessagesProj/src/main/res/drawable/tg_build_icon.xml").is_file())
+            for manifest in ("TMessagesProj/config/release/AndroidManifest_standalone.xml", "TMessagesProj/src/main/AndroidManifest.xml"):
+                self.assertEqual((root / manifest).read_text(), files[manifest])
+            self.assertFalse((root / "TMessagesProj/src/main/res/drawable/tg_build_icon.xml").exists())
             self.assertTrue((root / "TMessagesProj/google-services.json").is_file())
             with self.assertRaises(ValueError):
                 prepare(root, "4", "a" * 32, firebase)

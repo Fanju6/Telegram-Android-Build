@@ -117,7 +117,7 @@ jobs:
             echo "Channel: $CHANNEL"
             echo "Upstream commit: $SHA"
             echo "Build recipe commit: $GITHUB_SHA"
-            echo "Package: io.github.fanju6.telegrambuild.web"
+            echo "Package: org.telegram.messenger.web"
             echo "Source: https://github.com/TelegramMessenger/Telegram-Android/commit/$SHA"
             echo "Recipe: https://github.com/$GITHUB_REPOSITORY/tree/$GITHUB_SHA"
           } > dist/build-info.txt
@@ -128,7 +128,7 @@ jobs:
         if: needs.resolve.outputs.publish == 'true'
         run: bash scripts/pack-source.sh "$GITHUB_WORKSPACE" "$GITHUB_WORKSPACE/upstream" "$GITHUB_WORKSPACE/dist"
 
-      - name: Configure independent app
+      - name: Configure upstream app credentials
         env:
           TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
           TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
@@ -201,7 +201,7 @@ jobs:
           printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$tmp/release.keystore"
           tools="$ANDROID_HOME/build-tools/$BUILD_TOOLS"
           for abi in universal arm64; do
-            file="TG-Build-$VERSION-$CHANNEL-${SHA:0:12}-$abi.apk"
+            file="Telegram-$VERSION-$CHANNEL-${SHA:0:12}-$abi-unofficial.apk"
             "$tools/zipalign" -P 16 -f 4 "dist/$abi.apk" "$tmp/aligned.apk"
             "$tools/apksigner" sign --ks "$tmp/release.keystore" --ks-key-alias "$KEY_ALIAS" \
               --ks-pass env:STORE_PASSWORD --key-pass env:KEY_PASSWORD \
@@ -209,8 +209,8 @@ jobs:
             "$tools/apksigner" verify --verbose --print-certs "dist/$file" > "dist/$abi-signature.txt"
             "$tools/zipalign" -c -P 16 4 "dist/$file"
             "$tools/aapt" dump badging "dist/$file" > "$tmp/badging.txt"
-            grep -F "package: name='io.github.fanju6.telegrambuild.web'" "$tmp/badging.txt"
-            grep -F "application-label:'TG Build (Unofficial)'" "$tmp/badging.txt"
+            grep -F "package: name='org.telegram.messenger.web'" "$tmp/badging.txt"
+            grep -F "application-label:'Telegram'" "$tmp/badging.txt"
             rm -f "dist/$abi.apk" "$tmp/aligned.apk" "dist/$file.idsig"
           done
           diff <(grep 'certificate SHA-256 digest:' dist/universal-signature.txt) \
@@ -246,9 +246,9 @@ jobs:
         run: |
           set -euo pipefail
           (cd dist && sha256sum --check SHA256SUMS.txt)
-          title="TG Build $VERSION ($CODE) · $CHANNEL"
+          title="Telegram $VERSION ($CODE) · $CHANNEL (Unofficial build)"
           {
-            echo "Unofficial build; not affiliated with Telegram."
+            echo "Unofficial, independently signed build from Telegram upstream sources; not an official Telegram release."
             echo
             cat dist/build-info.txt
             echo

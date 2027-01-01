@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Configure an upstream checkout for the independent Standalone build."""
+"""Configure an upstream checkout for the original Standalone application identity."""
 import base64
 import json
 import os
@@ -7,19 +7,8 @@ import re
 import sys
 from pathlib import Path
 
-PACKAGE = "io.github.fanju6.telegrambuild"
+PACKAGE = "org.telegram.messenger"
 APP_ID = PACKAGE + ".web"
-NAME = "TG Build (Unofficial)"
-
-ICON = """<?xml version="1.0" encoding="utf-8"?>
-<vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="108dp" android:height="108dp"
-    android:viewportWidth="108" android:viewportHeight="108">
-    <path android:fillColor="#144E51" android:pathData="M0,0h108v108h-108z"/>
-    <path android:fillColor="#A6EACB" android:pathData="M22,31h64v39h-35l-17,12v-12h-12z"/>
-    <path android:fillColor="#144E51" android:pathData="M34,42h40v6h-40zM34,55h28v6h-28z"/>
-</vector>
-"""
 
 
 def replace_one(text, pattern, replacement, label):
@@ -51,8 +40,8 @@ def prepare(root, api_id, api_hash, firebase, maps_key=""):
 
     prefs = root / "gradle.properties"
     text = prefs.read_text()
-    text = replace_one(text, r"^APP_PACKAGE=.*$", "APP_PACKAGE=" + PACKAGE, "APP_PACKAGE")
-    prefs.write_text(text)
+    if re.findall(r"^APP_PACKAGE=([^\r\n]+)$", text, re.M) != [PACKAGE]:
+        raise ValueError("Upstream APP_PACKAGE changed; review the original package")
 
     standalone = root / "TMessagesProj_AppStandalone/build.gradle"
     text = standalone.read_text()
@@ -79,23 +68,15 @@ def prepare(root, api_id, api_hash, firebase, maps_key=""):
     for module in ("TMessagesProj", "TMessagesProj_AppStandalone"):
         (root / module / "google-services.json").write_text(json.dumps(config, indent=2) + "\n")
 
-    # Distinct app name and icon in the Android launcher, including icon aliases.
+    # Preserve upstream launcher labels, icons and aliases; only replace the Maps credential.
     app_manifest = root / "TMessagesProj/config/release/AndroidManifest_standalone.xml"
     base_manifest = root / "TMessagesProj/src/main/AndroidManifest.xml"
     for manifest in (app_manifest, base_manifest):
         text = manifest.read_text()
-        text = re.sub(r'(android:(?:icon|roundIcon)=")@(?:mipmap|drawable)/[^"]+',
-                      r'\g<1>@drawable/tg_build_icon', text)
-        text = re.sub(r'(android:label=")@string/AppName"', r'\g<1>' + NAME + '"', text)
         text = re.sub(r'(android:name="com.google.android.maps.v2.API_KEY"\s+android:value=")[^"]*',
                       lambda m: m[1] + maps_key, text)
         manifest.write_text(text)
-    if f'android:label="{NAME}"' not in app_manifest.read_text():
-        raise ValueError("Standalone launcher label changed; review branding")
-    icon = root / "TMessagesProj/src/main/res/drawable/tg_build_icon.xml"
-    icon.parent.mkdir(parents=True, exist_ok=True)
-    icon.write_text(ICON)
-    print(f"Configured independent package {APP_ID}")
+    print(f"Configured original Standalone package {APP_ID}")
 
 
 if __name__ == "__main__":
